@@ -68,6 +68,7 @@
 		BBCDE4FE281CA48F001B67E7 /* MockPPGTiredData.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCDE4FD281CA48F001B67E7 /* MockPPGTiredData.swift */; };
 		BBCDE500281CA8A4001B67E7 /* MockPPGData.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCDE4FF281CA8A4001B67E7 /* MockPPGData.swift */; };
 		BBCDE502281CAC31001B67E7 /* TestEEGData.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCDE501281CAC31001B67E7 /* TestEEGData.swift */; };
+		BBCF187E30BC2FC700F4AE94 /* TestEEGRapidBetaGammaData.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCF187D30BC2FC700F4AE94 /* TestEEGRapidBetaGammaData.swift */; };
 		BBD1DF0B306013E70059E635 /* HeadsetOffDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBD1DF0A306013E70059E635 /* HeadsetOffDetector.swift */; };
 		BBD265222EDD986100D0AA47 /* ParserAthena.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBD265212EDD985D00D0AA47 /* ParserAthena.swift */; };
 		BBD741612857789500857B78 /* TestEEGGammaBurstsData.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBD741602857789500857B78 /* TestEEGGammaBurstsData.swift */; };
@@ -155,6 +156,7 @@
 		BBCDE4FD281CA48F001B67E7 /* MockPPGTiredData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockPPGTiredData.swift; sourceTree = "<group>"; };
 		BBCDE4FF281CA8A4001B67E7 /* MockPPGData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockPPGData.swift; sourceTree = "<group>"; };
 		BBCDE501281CAC31001B67E7 /* TestEEGData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestEEGData.swift; sourceTree = "<group>"; };
+		BBCF187D30BC2FC700F4AE94 /* TestEEGRapidBetaGammaData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestEEGRapidBetaGammaData.swift; sourceTree = "<group>"; };
 		BBD1DF0A306013E70059E635 /* HeadsetOffDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeadsetOffDetector.swift; sourceTree = "<group>"; };
 		BBD265212EDD985D00D0AA47 /* ParserAthena.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParserAthena.swift; sourceTree = "<group>"; };
 		BBD741602857789500857B78 /* TestEEGGammaBurstsData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestEEGGammaBurstsData.swift; sourceTree = "<group>"; };
@@ -229,6 +231,7 @@
 				BB4228622E85450B001E6DB9 /* TestEEGReadingNewsData.swift */,
 				BB4228692E8545E4001E6DB9 /* TestEEGTypingEmailData.swift */,
 				BB42285B2E8544B5001E6DB9 /* TestEEGCodingData.swift */,
+				BBCF187D30BC2FC700F4AE94 /* TestEEGRapidBetaGammaData.swift */,
 			);
 			path = Focus;
 			sourceTree = "<group>";
@@ -610,6 +613,7 @@
 				BBD1DF0B306013E70059E635 /* HeadsetOffDetector.swift in Sources */,
 				BBEFB4FD2E853F7C005AEC3B /* TestEEGClearMindData.swift in Sources */,
 				BB42287E2E8547CB001E6DB9 /* TestEEGForeheadData.swift in Sources */,
+				BBCF187E30BC2FC700F4AE94 /* TestEEGRapidBetaGammaData.swift in Sources */,
 				BBEFB5122E854291005AEC3B /* TestEEGCoffeeData.swift in Sources */,
 				BB4228632E854510001E6DB9 /* TestEEGReadingNewsData.swift in Sources */,
 				BB419823253E1150003A7375 /* PeakDetector.swift in Sources */,

@@ -2073,6 +2073,7 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
 //        TestEEGBlinksData(name: "Blinks"),
 //        
         
+        TestEEGRapidBetaGammaData(name: "Rapid Beta Gamma"), //set 3, T+3. Faela's Active Mind step, 27 Nov 2026: hyper focus (added 29 Nov 2026)
         TestEEGCodingData(name:"Coding"),
         TestEEGRestingFocusData(name: "Resting Focus"),
 //
