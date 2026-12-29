@@ -94,6 +94,214 @@ internal class MusePPG {
         sensor.set(deviceName: deviceName)
         resetDetectionState()
         _ppgAnalyzer.resetMetrics()
+        //the HRV engine starts again too, at this headset's true sample rate (27 Dec 2026).
+        //The Athena's PPG measured 64.27 Hz against the phone's clock, not 64.
+        //The second number is the engine's ripple guard threshold (28 Dec 2026; before, the
+        //low-pass corner, 8 Hz and 5 Hz, which is now 5 Hz for every headset): 0.1 on the
+        //Athena, 0.2 on the older headsets, whose sensor is noisier (PPGHRVEngine, ROOM LIGHT).
+        //This runs on the main thread and the engine on the processing queue, so the restart is
+        //left as a note that the processing queue picks up before its next use of the engine.
+        //XvMuse calls this when a headset is chosen and when an Athena or a Muse 2 connects or
+        //reconnects. An older Muse S that reconnects by itself does not come through here: its
+        //engine carries on, with its clock moved on by the time away (feedHRVEngine, rule 3).
+        let isAthena = deviceName == .museAthena
+        _hrvLock.lock()
+        _hrvPendingReset = (isAthena ? 64.27 : 64.0, isAthena ? 0.1 : 0.2)
+        _hrvLock.unlock()
+    }
+
+    //MARK: HRV engine (27 Dec 2026)
+
+    /* The HRV number comes from its own engine, fed the raw optical samples (see PPGHRVEngine
+     in PPGAnalyzer.swift for why). It runs on every sample, also while the forehead gate blocks
+     the heart metrics: it judges each beat itself. Its reading does not ride on the heart
+     events, which stop while the gate is shut: XvMuse asks for it after every PPG packet
+     (takeNewHRVReading) and sends each new one to the delegate on its own.
+     Everything below runs on the processing queue, except the note left by set(deviceName:). */
+    private let _hrvEngine = PPGHRVEngine()
+    private let _hrvLock = NSLock()
+    private var _hrvPendingReset: (rate: Double, rippleLimit: Double)?
+    private var _hrvSampleRate: Double = 64.0
+    private var _hrvDeliveredUpdate: Int = 0
+
+    /* THE ENGINE'S CLOCK AGAINST REAL TIME. The engine counts time in samples, so samples
+     that never reach it would make time stand still for it: a reading from before a ten
+     minute hole would still count as fresh. Three things keep its clock true and keep it
+     from timing a beat across a hole:
+
+     1. Packets that XvMuse throws away in a delivery burst are counted, and the engine is
+        told of a hole of exactly that many samples (noteDiscarded).
+     2. A SILENCE: when a packet arrives 0.3 s or more after the one before, samples may be
+        missing at this point, so the engine starts its wave again (noteGap with no samples).
+        If they then arrive late after all, that cost 3 s without a beat and nothing else.
+     3. SAMPLES THAT NEVER COME are found by counting. From the first packet on, the samples
+        that should have arrived by now (time passed x sample rate) are compared with those
+        taken. Late delivery makes the difference rise and fall back; a loss makes it stay.
+        So when the samples taken are more than half a second behind, the difference is
+        watched: once it has held still for one second, that many samples are taken as
+        lost, and the engine's clock is moved on by them. A link too jittery to hold still
+        cannot stop the readings: after 10 s in which the difference reached no new low
+        and the stream did not stop for a second, it is settled at the lowest it has been
+        in the whole watch (the peaks of jitter are lateness, the floor is the loss).
+        While late samples keep coming in, a new low keeps coming too, and the watch is
+        left alone however long that takes.
+        While it is watched no reading is handed on (takeNewHRVReading): the engine's
+        clock may be minutes behind, and its reading would be the one from before the
+        hole, marked ready. And the engine looks for no beat: where in these samples the
+        hole sits is not known until the count settles (a headset could send what it kept
+        from before the hole first), so the wave is started again with every packet.
+        A smaller difference is taken up slowly (20 s): Bluetooth jitter, and the headset's
+        rate against the phone's clock. Samples ahead of the count are taken up at once: a
+        sample cannot arrive before it is made, so the count was started late.
+
+     Numbers, from 24 recorded sessions: ordinary jitter put the samples 0.1 to 0.3 s behind
+     at worst; silences of 0.3 s or more came about four times an hour; two sessions truly
+     lost samples (once 14 s and 19 s in one session).
+
+     What is NOT seen: a loss with no silence of 0.3 s around it (a single lost notification
+     of a few samples). The interval across it reads short by the loss; the engine's artefact
+     rule catches it only when that is outside the wearer's own variability. A loss between
+     0.3 and 0.5 s restarts the wave but does not move the clock, which is then that much
+     behind; harmless.
+     What is read WRONGLY: late samples that stand still. If more than half a second of
+     samples is held back for a full second without coming in (or comes in slower than
+     about 1.1 times live speed), it is taken as lost. When it then arrives, the engine's
+     clock is ahead by that much for good (it cannot go back), and the wave was started
+     again for nothing. Cost: a few seconds without a beat, and the 120 s window is that
+     much shorter in real time. Not seen in the 24 sessions, where late samples always
+     came in a burst.
+
+     The time used is packetArrivalUptime: when the notification arrived, on a clock that
+     cannot be set and keeps counting through sleep. XvMuse sets it before each PPG packet.
+     Not the packet's own timestamp, which is the phone's wall clock: setting that during a
+     session would read as a hole, or hide one. */
+    internal var packetArrivalUptime: Double?
+    private var _hrvClockAnchor: Double?
+    private var _hrvClockSamples: Double = 0
+    private var _hrvLastArrival: Double?
+    private var _hrvWatchSince: Double?        //when the difference last moved: the one second of holding still runs from here
+    private var _hrvWatchStart: Double = 0     //how far behind then, in samples
+    private var _hrvWatchLow: Double = 0       //the least it has been behind since then
+    private var _hrvWatchBegan: Double = 0     //when the 10 s began: the watch's start, a new low, or a silence of 1 s or more
+    private var _hrvWatchFloor: Double = 0     //the least it has been behind in the whole watch
+    private var _hrvWatchFloorBegan: Double = 0 //the floor when the 10 s began; a new low is 0.1 s under this
+    private let hrvSilenceSeconds: Double = 0.3
+    private let hrvBehindLimitSeconds: Double = 0.5
+    private let hrvWatchSeconds: Double = 1.0
+    ///False for the test data player, whose packets come at 60 samples a second on a timer: rules 2 and 3 are left out there.
+    internal var reconcilesHRVClock = true
+
+    private func applyPendingHRVReset() {
+        _hrvLock.lock()
+        let pending = _hrvPendingReset
+        _hrvPendingReset = nil
+        _hrvLock.unlock()
+        guard let pending else { return }
+        _hrvEngine.reset(sampleRate: pending.rate, rippleLimit: pending.rippleLimit)
+        _hrvSampleRate = pending.rate
+        _hrvClockAnchor = nil
+        _hrvClockSamples = 0
+        _hrvLastArrival = nil
+        _hrvWatchSince = nil
+        _hrvDeliveredUpdate = -1 //the first reading after a restart is always handed on, whatever its number
+    }
+
+    private func feedHRVEngine(_ samples: [Double]) {
+        applyPendingHRVReset()
+        guard !samples.isEmpty else { return }
+        if reconcilesHRVClock, let arrival = packetArrivalUptime {
+            let rate = _hrvSampleRate
+            //rule 2: a silence
+            let quiet = _hrvLastArrival.map { arrival - $0 } ?? 0
+            let silence = quiet >= hrvSilenceSeconds
+            let stall = quiet >= 1.0 //long enough that more may be lost than the watch has seen
+            if silence { _hrvEngine.noteGap(samples: 0) }
+            _hrvLastArrival = arrival
+            //rule 3: the count
+            if let anchor = _hrvClockAnchor {
+                let behind = (arrival - anchor) * rate - _hrvClockSamples
+                if behind > hrvBehindLimitSeconds * rate {
+                    let isNew = _hrvWatchSince == nil
+                    if isNew { _hrvWatchFloor = behind }
+                    _hrvWatchFloor = min(_hrvWatchFloor, behind)
+                    //the 10 s: from the start, from a new low of the whole watch (late samples
+                    //are truly coming in; jitter only returns to the floor it had), or from a
+                    //silence of a second or more
+                    let newLow = behind < _hrvWatchFloorBegan - 0.1 * rate
+                    if isNew || newLow || stall {
+                        _hrvWatchBegan = arrival
+                        if isNew || newLow { _hrvWatchFloorBegan = behind }
+                    }
+                    //the one second of holding still: from the start, or when it moves
+                    let falling = behind < _hrvWatchStart - 0.1 * rate   //late samples are coming in
+                    let risen = behind > _hrvWatchLow + 0.3 * rate       //more went missing, or a late delivery
+                    if isNew || falling || risen {
+                        _hrvWatchSince = arrival
+                        _hrvWatchStart = behind
+                        _hrvWatchLow = behind
+                    } else {
+                        _hrvWatchLow = min(_hrvWatchLow, behind)
+                    }
+                    var settled: Double?
+                    if let since = _hrvWatchSince, arrival - since >= hrvWatchSeconds {
+                        settled = _hrvWatchLow     //held still for a second: lost, as it stands
+                    } else if arrival - _hrvWatchBegan >= 10.0 {
+                        settled = _hrvWatchFloor   //never still, and no new low for 10 s: the floor is the loss
+                    }
+                    if let settled {
+                        let missing = Int(settled)
+                        _hrvEngine.noteGap(samples: missing)
+                        _hrvClockSamples += Double(missing)
+                        _hrvWatchSince = nil
+                    } else if !silence {
+                        //still watching: no beat is looked for in samples whose place in time
+                        //is not yet known (a silence has just started the wave again already)
+                        _hrvEngine.noteGap(samples: 0)
+                    }
+                } else {
+                    _hrvWatchSince = nil
+                    if behind < 0 {
+                        _hrvClockSamples += behind
+                    } else {
+                        _hrvClockSamples += behind * min(1.0, Double(samples.count) / (20.0 * rate))
+                    }
+                }
+            } else {
+                _hrvClockAnchor = arrival
+            }
+        }
+        for sample in samples { _hrvEngine.addSample(sample) }
+        _hrvClockSamples += Double(samples.count)
+    }
+
+    ///Head movement (0 to 1, MuseAccel's value), so the engine can leave out beats near it.
+    internal func addMovement(_ movement: Double) {
+        applyPendingHRVReset()
+        _hrvEngine.addMovement(movement)
+    }
+
+    /* A PPG packet was thrown away here (a delivery burst). Its samples of the detection
+     channel are a hole of exactly that many: the engine's clock moves on by them, and its
+     wave starts again, so no beat is timed across the hole. A packet of another channel
+     (PPG1 and PPG3 on the older headsets) holds none of them and changes nothing. */
+    internal func noteDiscarded(ppgPacket: MusePPGPacket) {
+        applyPendingHRVReset()
+        let missing = sensor.detectionSampleCount(in: ppgPacket)
+        guard missing > 0 else { return }
+        _hrvEngine.noteGap(samples: missing)
+        if _hrvClockAnchor != nil { _hrvClockSamples += Double(missing) }
+    }
+
+    /* The engine's reading, once for each new one (every 5 s of signal, and once after a
+     restart), else nil. Nothing while a possible hole is being watched (feedHRVEngine, rule
+     3). If the stream stops during a watch, nothing more is handed on until it is back. */
+    internal func takeNewHRVReading() -> PPGHRVReading? {
+        applyPendingHRVReset()
+        guard _hrvWatchSince == nil else { return nil }
+        let reading = _hrvEngine.reading
+        guard reading.update != _hrvDeliveredUpdate else { return nil }
+        _hrvDeliveredUpdate = reading.update
+        return reading
     }
 
     /* Manual heart-rate offset from the performer's UI. Beat strength is blended inside the
@@ -179,12 +387,16 @@ internal class MusePPG {
         buildStreams: Bool = true
     ) -> MusePPGResult? {
 
-        //are the streams valid? if not, no streams or heart events are returned
-        guard let streams = sensor.getStreams(
+        let streamsOrNil = sensor.getStreams(
             from: withPPGPacket,
             allowsRespMetrics: allowsRespMetrics,
             buildStreams: buildStreams
-        ) else {
+        )
+        //the HRV engine takes every raw sample, valid streams or not (27 Dec 2026)
+        feedHRVEngine(sensor.rawDetectionSamples)
+
+        //are the streams valid? if not, no streams or heart events are returned
+        guard let streams = streamsOrNil else {
             return nil
         }
 

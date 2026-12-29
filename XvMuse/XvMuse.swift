@@ -90,6 +90,9 @@ public protocol XvMuseDelegate:AnyObject {
     //heart
     func didReceive(ppgStreams:XvPPGStreams)
     func didReceive(ppgHeartEvent:XvPPGHeartEvent)
+    ///The HRV reading (27 Dec 2026, additive): RMSSD over the last 120 s, sent every 5 s of PPG signal
+    ///whether or not heart events are going out. See XvHRVReading. Called on the processing queue.
+    func didReceive(hrvReading:XvHRVReading)
     
     //motion, battery, command
     func didReceive(accelPacket:XvAccelPacket)
@@ -118,6 +121,7 @@ public extension XvMuseDelegate {
     func didReceiveEEGBufferProgress(samples: Int, total: Int, progress: Double) {}
     func didReceiveBluetoothState(_ bluetoothState: XvMuseBluetoothState, message: String) {}
     func didChangeProcessingLoadLevel(_ level: Int, queueWaitSeconds: Double) {}
+    func didReceive(hrvReading:XvHRVReading) {}
 }
 
 //MARK: - PACKETS -
@@ -419,6 +423,7 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
         
         _ppg = MusePPG()
         _testPPG = MusePPG()
+        _testPPG.reconcilesHRVClock = false //test data plays on a timer, not from a link (27 Dec 2026)
         
         _accel = MuseAccel()
         _mlManager = EEGMLManager()
@@ -612,6 +617,10 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
          Taken here, on the delivery thread, it is when the notification arrived. The packets,
          the FFT window and the raw archive all carry it. Smaller number: launch time is removed. */
         let arrivalTimestamp:Double = Date().timeIntervalSince1970 - _systemLaunchTime
+        /* The same moment on a clock that cannot be set and keeps counting through sleep (27 Dec
+         2026). The HRV engine finds lost samples by counting against it (MusePPG.feedHRVEngine);
+         the wall clock above would read as a hole, or hide one, if it were set during a session. */
+        let arrivalUptime:Double = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000.0
 
         /* The value MUST be copied here, synchronously, inside the Bluetooth callback.
 
@@ -693,6 +702,7 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
             
             //the notification's arrival time, captured on the delivery thread (see arrivalTimestamp)
             let timestamp:Double = arrivalTimestamp
+            self._ppg.packetArrivalUptime = arrivalUptime //for the HRV engine's sample count (see arrivalUptime)
             
             //the Athena delegate callbacks run synchronously inside the parser, so this
             //flag is how they learn whether to analyse this notification or only record it
@@ -857,6 +867,8 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
                 //catch-up (13 Oct 2026): beats are still detected from every sample and heart
                 //events still go out; the waveform arrays are neither built nor delivered
                 let buildPPGStreams = !self.isCatchingUp
+                if isBacklog { _ppg.noteDiscarded(ppgPacket: ppgPacket) } //the HRV engine counts the hole and times no beat across it (27 Dec 2026)
+                defer { deliverNewHRVReading(from: _ppg) } //every 5 s of signal, heart events or none (27 Dec 2026)
                 if !isBacklog, let ppgResult:MusePPGResult = _ppg.update(
                     withPPGPacket: ppgPacket,
                     allowsHeartMetrics: heartGateNoisePct <= 35.0 && latestTensionPct < heartTensionThreshold,
@@ -905,19 +917,23 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
                     )
                 }
 
-                //skipped during a burst and, since 13 Oct 2026, during catch-up
-                if !isBacklog && !self.isCatchingUp {
-                    let _accelPacket:XvAccelPacket = convert(
-                        museAccelPacket: _accel.update(
-                            withAccelPacket: MuseAccelPacket(
-                                x: _parserLegacy.getXYZ(values: _accelRaw, start: 0),
-                                y: _parserLegacy.getXYZ(values: _accelRaw, start: 1),
-                                z: _parserLegacy.getXYZ(values: _accelRaw, start: 2)
-                            )
+                //skipped during a burst. In catch-up (13 Oct 2026) the movement value is still kept
+                //current, for the HRV engine, which takes every PPG sample then (27 Dec 2026); only
+                //the publishing waits
+                if !isBacklog {
+                    let museAccel = _accel.update(
+                        withAccelPacket: MuseAccelPacket(
+                            x: _parserLegacy.getXYZ(values: _accelRaw, start: 0),
+                            y: _parserLegacy.getXYZ(values: _accelRaw, start: 1),
+                            z: _parserLegacy.getXYZ(values: _accelRaw, start: 2)
                         )
                     )
-                    tickRate("ACCEL", bytes: 16) //x, y, z, movement as Float32
-                    delegate?.didReceive(accelPacket: _accelPacket)
+                    _ppg.addMovement(museAccel.movement)
+                    if !self.isCatchingUp {
+                        let _accelPacket:XvAccelPacket = convert(museAccelPacket: museAccel)
+                        tickRate("ACCEL", bytes: 16) //x, y, z, movement as Float32
+                        delegate?.didReceive(accelPacket: _accelPacket)
+                    }
                 }
                 
                 
@@ -1999,11 +2015,15 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
         )
 
         //recorded above, analysed only if this is live data rather than a backlog burst
-        guard !isDiscardingBacklog else { return }
+        guard !isDiscardingBacklog else {
+            _ppg.noteDiscarded(ppgPacket: ppgPacket) //the HRV engine counts the hole and times no beat across it (27 Dec 2026)
+            return
+        }
 
         /* Catch-up (13 Oct 2026): the beat detector still sees every sample and heart events
          still go out, but the waveform arrays are neither built nor delivered. */
         let buildStreams = !isCatchingUp
+        defer { deliverNewHRVReading(from: _ppg) } //every 5 s of signal, heart events or none (27 Dec 2026)
 
         // Feed Athena PPG packet into MusePPG processor to detect blood flow, resp, and heart beats
         if let ppgResult:MusePPGResult = _ppg.update(
@@ -2043,12 +2063,19 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
             z: accelPacket.z,
             deviceTime: Date().timeIntervalSince1970
         )
-        //recorded above, analysed only if this is live data rather than a backlog burst,
-        //and not while a backlog is being worked off (13 Oct 2026)
-        guard !isDiscardingBacklog, !isCatchingUp else { return }
+        //recorded above, analysed only if this is live data rather than a backlog burst
+        guard !isDiscardingBacklog else { return }
 
-        //receive muse accel, convert to xvaccel, and send to parent
-        let _accelPacket = convert(museAccelPacket: _accel.update(withAccelPacket: accelPacket))
+        /* The movement value is kept current through catch-up too (27 Dec 2026). The HRV engine
+         takes every PPG sample in catch-up, and it leaves out beats near head movement, so it
+         needs the movement of those seconds as well. It is cheap (a range over 32 samples).
+         Only the publishing still waits for catch-up to end. */
+        let museAccel = _accel.update(withAccelPacket: accelPacket)
+        _ppg.addMovement(museAccel.movement)
+        guard !isCatchingUp else { return }
+
+        //convert to xvaccel, and send to parent
+        let _accelPacket = convert(museAccelPacket: museAccel)
         tickRate("ACCEL", bytes: 16) //x, y, z, movement as Float32
         delegate?.didReceive(accelPacket: _accelPacket)
     }
@@ -2187,6 +2214,9 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
                 delegate?.didReceive(ppgHeartEvent: convert(musePPGHeartEvent: testPPGHeartEvent))
             }
         }
+        //the test set's HRV reading, as a headset's (27 Dec 2026). The set plays 60 samples a
+        //second and the engine counts 64, so a reading comes every 5.3 s here
+        deliverNewHRVReading(from: _testPPG)
     }
     
     //MARK: - BLUETOOTH CONNECTION
@@ -2428,6 +2458,17 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
             rmssdMs: musePPGHeartEvent.rmssdMs,
             hrvIndex: musePPGHeartEvent.hrvIndex
         )
+    }
+
+    ///Sends the HRV engine's reading to the delegate when there is a new one (27 Dec 2026). On the processing queue.
+    private func deliverNewHRVReading(from ppg: MusePPG) {
+        guard let reading = ppg.takeNewHRVReading() else { return }
+        delegate?.didReceive(hrvReading: XvHRVReading(
+            rmssdMs: reading.rmssdMs,
+            state: reading.state,
+            pairs: reading.pairs,
+            update: reading.update
+        ))
     }
     
     private func convert(museAccelPacket:MuseAccelPacket) -> XvAccelPacket {

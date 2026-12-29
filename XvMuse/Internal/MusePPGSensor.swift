@@ -75,6 +75,13 @@ internal class MusePPGSensor {
     private var _detectionSampleIndex: Int = 0
     private var _rawStartupCount: Int = 0 // startup diagnostic: raw vs normalized detection signal
 
+    /* The detection channel's samples from the last packet, RAW: the optical value before the
+     normalizer (27 Dec 2026). The Athena's one channel, or PPG2 on the older headsets. For the
+     HRV engine (PPGHRVEngine), which needs the true wave shape to time beats: the normalizer
+     and the detector's smoothing move the beat times by tens of milliseconds. Read by MusePPG
+     after every getStreams call, whether or not that call returned streams. */
+    internal private(set) var rawDetectionSamples: [Double] = []
+
     // Raw amplitude tracking — works on pre-normalization optical values so z-score
     // normalization doesn't erase true pump strength information.
     private var ampDCBaseline: Double = 0.0       // 30s time-constant DC removal
@@ -100,6 +107,12 @@ internal class MusePPGSensor {
         respRateEstimator.recomputeEverySamples = max(1, n)
     }
 
+    ///How many samples of the detection channel a packet holds: what the HRV engine loses when the packet is thrown away (27 Dec 2026).
+    internal func detectionSampleCount(in packet: MusePPGPacket) -> Int {
+        guard deviceName != .unknown else { return 0 }
+        return (deviceName == .museAthena) || (packet.sensor == legacyRespChannelIndex) ? packet.samples.count : 0
+    }
+
     /* buildStreams false (13 Oct 2026): the caller will not publish this packet's waveforms, so
      the two ring copies (bloodFlow, resp) are skipped and come back empty. Everything else
      runs as before: the normalizers, the respiration filters and estimator, the beat samples
@@ -110,6 +123,9 @@ internal class MusePPGSensor {
         buildStreams: Bool = true
     ) -> MusePPGStreams? {
         
+        //the HRV engine's samples (27 Dec 2026): emptied first, so an early return hands on nothing stale
+        rawDetectionSamples.removeAll(keepingCapacity: true)
+
         //need to know which device is being used before processing streams
         guard deviceName != .unknown else { return nil }
 
@@ -138,6 +154,7 @@ internal class MusePPGSensor {
             // Must use pre-normalization values — z-score normalization erases amplitude info.
             if isDetectionChannel {
                 updateRawAmplitude(sample)
+                rawDetectionSamples.append(sample)
 
                 if let detectionSample = sampleSet.detectionSource {
                     let t = Double(_detectionSampleIndex) / ppgSampleRate
