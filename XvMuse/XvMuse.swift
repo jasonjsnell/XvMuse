@@ -692,6 +692,10 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
              that moment, the two sources would interleave into one stream and every downstream
              number would be a blend of recorded and live data. (This actually happened during a
              quiet-calibration recording: the log was half test set, half headset.) */
+            /* THE HEADSET, MUTED (Odyssey, 30 Dec 2026, additive): while liveDataMuted is true the headset
+             stays connected and its packets stop here, unread, so a test set can play in its place and
+             is not stopped by them. Set it back to false and the headset is heard again. */
+            if self.liveDataMuted { return }
             if self.isTestDataRunning {
                 print("XvMuse: Live device data arrived — stopping test data set", self.testDataSet)
                 //flag drops here so this fires once; the timers themselves must be invalidated
@@ -2352,6 +2356,8 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
      before the first start, and the parse hot path checks this on every notification — a Bool
      read is free. */
     fileprivate var isTestDataRunning:Bool = false
+    ///See the parser (30 Dec 2026): true drops the headset's packets without disconnecting it. Off by default.
+    public var liveDataMuted:Bool = false
 
     public func startTestData(set:Int){
         print("MuseHelper: startTestData: Set", set)
