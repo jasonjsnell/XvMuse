@@ -556,6 +556,15 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
     ///Set false to keep the pipeline at full on every block, whatever the queue wait.
     public static var isProcessingLoadGovernorEnabled: Bool = true
 
+    /* Set true to take each EEG epoch's resting offset out before its FFT (30 Dec 2026, additive; false by
+     default, which leaves every spectrum as it has always been). See FFT.removesRestingOffset for why:
+     the offset read as false alpha on guests whose signal wanders. Applies to every sensor, live and
+     test sets alike. Set once, before streaming starts. */
+    public static var removesEEGRestingOffset: Bool {
+        get { FFT.removesRestingOffset }
+        set { FFT.removesRestingOffset = newValue }
+    }
+
     ///0 full, 1 lean x2, 2 lean x4, 3 catch-up. Readable from any thread.
     public var processingLoadLevel: Int {
         loadLevelLock.lock(); defer { loadLevelLock.unlock() }
@@ -2098,24 +2107,24 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
         //NOISE
         TestEEGNoiseData(name: "Noise"),
 //        TestEEGLooseFitData(name:"Loose"),
-        TestEEGStressData(name: "Stress"),
+        TestEEGStressData(name: "Tension"), //"Stress" until 30 Dec 2026 (Jason: the apps show these names as they are, by position)
 //        TestEEGJawData(name: "Jaw"),
 //        TestEEGForeheadData(name: "Forehead"),
 //        TestEEGBlinksData(name: "Blinks"),
 //        
         
-        TestEEGRapidBetaGammaData(name: "Rapid Beta Gamma"), //set 3, T+3. Faela's Active Mind step, 27 Nov 2026: hyper focus (added 29 Nov 2026)
-        TestEEGCodingData(name:"Coding"),
-        TestEEGRestingFocusData(name: "Resting Focus"),
+        TestEEGRapidBetaGammaData(name: "Rapid beta"), //set 3, T+3. Faela's Active Mind step, 27 Nov 2026: hyper focus (added 29 Nov 2026)
+        TestEEGCodingData(name:"Focus"), //"Coding" until 30 Dec 2026
+//        TestEEGRestingFocusData(name: "Resting Focus"), //not active (30 Dec 2026, Jason: off so the set numbers run 1 to 7 with no gaps)
 //
 //        TestEEGGammaBurstData(name: "Gamma Bursts")
         
 //        TestEEGHoldingBreathData(name: "Holding Breath"), //active
-        TestEEGClearMindData(name:"Clear Mind"), //active
+        TestEEGClearMindData(name:"Clear"), //active
 //        TestEEGEyesClosedData(name: "Eyes Closed"), //not active
         TestEEGMeditationData(name: "Meditation"), //active
-        TestEEGTiredData(name: "Tired"), //active
-        TestEEGFallingAlseepData(name: "Falling Asleep"),
+//        TestEEGTiredData(name: "Tired"), //not active (30 Dec 2026, Jason)
+        TestEEGFallingAlseepData(name: "Sleep"), //"Falling Asleep" until 30 Dec 2026
 //        TestEEGSleepingData(name: "Sleeping"),
         
         // WARNING - large, deactivated sets
@@ -2149,6 +2158,9 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
         
     ]
     
+    ///How many test sets are active: set 1 is the first in the list above, set testEEGSetCount the last (30 Dec 2026).
+    public var testEEGSetCount: Int { _testEEGData.count }
+
     public func getTestEEGName(id:Int) -> String {
         //keep in bounds
         var dataID:Int = id-1

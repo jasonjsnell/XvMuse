@@ -112,6 +112,16 @@ class FFT {
             }
         }
 
+        //MARK: Remove the resting offset (opt-in, see removesRestingOffset)
+        if Self.removesRestingOffset {
+            paddedInput.withUnsafeMutableBufferPointer { input in
+                var mean = 0.0
+                vDSP_meanvD(input.baseAddress!, 1, &mean, vDSP_Length(W))
+                var minusMean = -mean
+                vDSP_vsaddD(input.baseAddress!, 1, &minusMean, input.baseAddress!, 1, vDSP_Length(W))
+            }
+        }
+
         //MARK: Remove mains hum
         if Self.removesMainsHum { removeMainsHum(from: &paddedInput, count: W) }
 
@@ -238,6 +248,17 @@ class FFT {
      What it cannot do: bring back a signal the hum has already pushed into the
      amplifier's ceiling. Set false to switch it off. */
     public static var removesMainsHum = true
+
+    /* THE RESTING OFFSET (30 Dec 2026, opt-in, additive: false leaves every spectrum exactly as it was).
+     A sensor's signal does not rest at zero: it sits on a level of its own, which wanders slowly on
+     some people. Left in the epoch, that level leaks through the window into the lowest bins and
+     lifts them, most where the signal wanders most. Odyssey's alpha pad measures the alpha bump
+     against the 3 to 6 Hz beside it, and read false alpha for two of 28 guests because of it:
+     alpha "there" 93% and 95% of their journeys, against 31% and 38% with the offset out, and the
+     other 26 guests unchanged (106 stored journeys; the Odyssey alpha research folder,
+     analysis/window_test.txt). true subtracts each epoch's own average before the hum removal and
+     the window. Set through XvMuse.removesEEGRestingOffset. */
+    public static var removesRestingOffset = false
     private static let mainsHz: [Double] = [50.0, 60.0]
 
     /* One tone's tables plus the sums that depend only on the tables (13 Oct 2026). cc, ss, cs
