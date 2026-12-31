@@ -343,6 +343,64 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
     private var isCatchingUp = false
     private var lastLoadLevel: ProcessingLoadGovernor.Level = .full
     private let loadLevelLock = NSLock()
+
+    /* THE RAPID MIND READING (31 Dec 2026, additive: nothing else reads it, and no existing value changes).
+     Jason, on a friend whose "mind runs rapid-fire fast beta and gamma": can the app tell such a mind from a
+     calm one that is merely busy? The note density could not (both sat at its top). What did differ in the raw
+     recordings is the TILT of the forehead spectrum: gamma (30 to 44 Hz) against low beta (13 to 20 Hz), in
+     dB. A spectrum normally falls with frequency, so the tilt is negative: on 134 stored sessions of 29
+     people its middle is -1.9 dB, and 17 of 28 people are over +1 dB for less than a tenth of a journey.
+     In the friend's recording it sat at +1.2 dB, and four stored people are over +1 dB for half a journey or more.
+
+       rapidMindTiltDb   the tilt, eased over rapidEaseSeconds, from the frontal pair (AF7 + AF8)
+       rapidMind         the same as 0 to 1: 0 at rapidZeroDb (-1 dB), 1 at rapidFullDb (+3 dB), so 0.5 is +1 dB
+
+     Both hold their last value while the forehead has no valid spectrum. KNOWN LIMITS: a forehead held tight
+     for a whole session raises gamma too, and this cannot tell that from the brain; in the tensest tenth of
+     moments the share over +1 dB doubles. It is published for listening tests and logs before anything is
+     built on it. Readable from any thread. */
+    public var rapidMind: Double {
+        rapidLock.lock(); defer { rapidLock.unlock() }
+        return min(max((rapidTilt - Self.rapidZeroDb) / (Self.rapidFullDb - Self.rapidZeroDb), 0), 1)
+    }
+    public var rapidMindTiltDb: Double {
+        rapidLock.lock(); defer { rapidLock.unlock() }
+        return rapidTilt
+    }
+    public static var rapidZeroDb: Double = -1
+    public static var rapidFullDb: Double = 3
+    public static var rapidEaseSeconds: Double = 3
+    private let rapidLock = NSLock()
+    private var rapidTilt: Double = -2 //the usual tilt, until the first reading
+    private var rapidHasReading = false
+    private var rapidLastUptime: TimeInterval = 0
+
+    ///One frontal spectrum (linear power, bin n at n * SAMPLING_RATE / EEG_FFT_BINS Hz). On the processing queue.
+    private func updateRapidMind(frontalSpectrum spectrum: [Double]) {
+        let hzPerBin = XvMuseConstants.SAMPLING_RATE / Double(XvMuseConstants.EEG_FFT_BINS)
+        guard hzPerBin > 0 else { return }
+        func meanPower(_ lowHz: Double, _ highHz: Double) -> Double? {
+            let from = Int((lowHz / hzPerBin).rounded(.up)), to = min(Int((highHz / hzPerBin).rounded(.up)), spectrum.count)
+            guard to > from, from >= 0 else { return nil }
+            var sum = 0.0
+            for bin in from..<to { sum += spectrum[bin] }
+            return sum / Double(to - from)
+        }
+        guard let lowBeta = meanPower(13, 20), let gamma = meanPower(30, 44), lowBeta > 0, gamma > 0 else { return }
+        let tilt = 10 * log10(gamma / lowBeta)
+        guard tilt.isFinite else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        rapidLock.lock()
+        if rapidHasReading, now - rapidLastUptime < 2 {
+            let step = 1 - exp(-(now - rapidLastUptime) / max(Self.rapidEaseSeconds, 0.01))
+            rapidTilt += step * (tilt - rapidTilt)
+        } else {
+            rapidTilt = tilt //the first reading, or the first after a gap
+            rapidHasReading = true
+        }
+        rapidLastUptime = now
+        rapidLock.unlock()
+    }
     private var publishedLoadLevel: Int = 0
     ///MUSE LOAD line: epochs released for sensor 3 (AF7) in the window.
     private var epochsForSensor3 = 0
@@ -1142,6 +1200,7 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
          Everything derived from the broadband — signal quality, tension, blink, the brainwave
          history — is published above and below regardless, since it is unaffected. */
         if !frontalSpectrum.isEmpty {
+            updateRapidMind(frontalSpectrum: frontalSpectrum) //31 Dec 2026, additive: see THE RAPID MIND READING
             delegate?.didReceive(frontLinearSpectrum: frontalSpectrum)
 
             //Quiet: absolute low activity across the bandwidth, now frontal-only
