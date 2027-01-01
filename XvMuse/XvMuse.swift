@@ -1021,10 +1021,22 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
                 */
                 
                 _batteryRaw = Bytes.constructUInt16Array(fromUInt8Array: bytes, packetTotal: 4)
+                guard _batteryRaw.count >= 4 else { //a short packet: nothing to read (1 Jan 2027; this crashed on the index before)
+                    if Self.logBattery { print("MUSE BATTERY | battery packet too short:", [UInt8](_data).map { String(format: "%02x", $0) }.joined(separator: " ")) }
+                    return
+                }
                 
                 //parse the percentage and send up to parent
                 let primaryBatteryPercent = Int16(_batteryRaw[0] / XvMuseConstants.BATTERY_PCT_DIVIDEND)
-                guard !shouldIgnorePrimaryBattery(primaryBatteryPercent) else { return }
+                let ignored = shouldIgnorePrimaryBattery(primaryBatteryPercent)
+                if Self.logBattery, Date().timeIntervalSince(_batteryLogTime) >= 10 {
+                    _batteryLogTime = Date()
+                    print(String(format: "MUSE BATTERY | battery packet, whole: %@ | four numbers after the counter: %d %d %d %d | read as %d%% | %@",
+                                 [UInt8](_data).map { String(format: "%02x", $0) }.joined(separator: " "),
+                                 Int(_batteryRaw[0]), Int(_batteryRaw[1]), Int(_batteryRaw[2]), Int(_batteryRaw[3]), Int(primaryBatteryPercent),
+                                 ignored ? "not sent on: a zero is not a reading" : "sent to the app"))
+                }
+                guard !ignored else { return }
                 delegate?.didReceive(batteryPacket:
                     XvBatteryPacket(
                         percentage: primaryBatteryPercent
@@ -1065,6 +1077,11 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
 
                      "bp" in the control response is a genuine percentage, arrives on its own
                      schedule, and needs no reverse engineering. */
+                    if Self.logBattery, filtered["bp"] != nil || filtered["fw"] != nil || filtered["hw"] != nil {
+                        //the status reply without the serial number and the radio address
+                        let shown = filtered.filter { !["sn", "ma", "id", "hn"].contains($0.key) }
+                        print("MUSE BATTERY | status reply:", shown.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))
+                    }
                     if let bp = batteryPercentage(fromCommandResponse: filtered) {
                         didPublishCommandResponseBatteryPacket(bp)
                         delegate?.didReceive(batteryPacket: XvBatteryPacket(percentage: bp))
@@ -1618,6 +1635,11 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
      Publish "bp" whenever it appears. Muse S/2 can send a real "bp" in the command response while
      the notify battery characteristic decodes to 0, so a strict primary/fallback split lets a bad
      primary value win. A recent nonzero "bp" also blocks primary zero packets from overwriting it. */
+    /* MUSE BATTERY | console log for the Muse S battery that always reads 0 (1 Jan 2027, Jason). One line
+       every 10 s with the battery packet as it arrived and how it was read, and one line for each status
+       reply that carries a battery figure or the firmware. Switch off once the cause is found. */
+    public static var logBattery = false //off 1 Jan 2027: the cause is found (shouldIgnorePrimaryBattery)
+    private var _batteryLogTime = Date.distantPast
     private var lastCommandResponseBatteryTime: Date? = nil
     private var lastCommandResponseBatteryPercent: Int16? = nil
     private let commandResponseBatteryGuardSeconds: TimeInterval = 60.0
@@ -1627,15 +1649,16 @@ public class XvMuse:MuseBluetoothObserver, ParserAthenaDelegate, EEGMLManagerDel
         lastCommandResponseBatteryPercent = percent
     }
 
+    /* A ZERO FROM THE BATTERY PACKET IS NEVER A READING (1 Jan 2027, Jason: "Muse S battery always shows
+       zero, even when charged"). His Muse S (firmware 2.2.5, hardware 1.6) sends a battery packet that is
+       not the old layout: the number read as the percent is a steady 418 (most likely 4.18 volts), and
+       the next two are a clock counting in thousandths of a second. 418 / 512 is 0, so the app showed
+       0%. The true figure, 97, came once in the status reply at connection, and was protected for only
+       60 s; after that the zeros took over. A headset at a true 0% is off, so a zero is now always left
+       out, and the figure from the status reply stands. A Muse 2 or S whose packet does carry a
+       percent is read as before. */
     private func shouldIgnorePrimaryBattery(_ percent: Int16) -> Bool {
-        guard percent == 0,
-              let commandPercent = lastCommandResponseBatteryPercent,
-              commandPercent > 0,
-              let lastCommandTime = lastCommandResponseBatteryTime else {
-            return false
-        }
-
-        return Date().timeIntervalSince(lastCommandTime) <= commandResponseBatteryGuardSeconds
+        percent <= 0
     }
 
     private func resetBatteryStateForConnection() {

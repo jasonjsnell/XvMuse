@@ -102,7 +102,7 @@ class Buffer {
         } else {
             
             //print every 16th iteration during the initialization process
-            if _dataStream.samples.count % 16 == 0 { print("EEG: Building buffer", _dataStream.samples.count, "/", _samplesMax) }
+            //muted 1 Jan 2027: if _dataStream.samples.count % 16 == 0 { print("EEG: Building buffer", _dataStream.samples.count, "/", _samplesMax) }
             
             return nil //otherwise if it is still building, return nothing
         }

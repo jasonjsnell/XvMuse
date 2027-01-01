@@ -133,21 +133,19 @@ public class MuseBluetooth:XvBluetoothDelegate {
         //does the nearby device have a name with "Muse" in the string?
         if nearbyDevice.name?.contains("Muse") ?? false {
             
-            if (debug){
-                print("MuseBluetooth: Discovered", nearbyDevice.name!, "nearby headband with ID:", nearbyDevice.identifier.uuidString)
-            }
             //stop the search
             //stop()
             
             //send ID back to top so it can be loaded from scratch into system
             if !nearbyMuses.contains(nearbyDevice) {
                 nearbyMuses.append(nearbyDevice)
+                //one line for each headset found, not one for every radio advert (1 Jan 2027)
+                if (debug){
+                    print("MuseBluetooth: Discovered", nearbyDevice.name ?? "unnamed", "nearby headband with ID:", nearbyDevice.identifier.uuidString)
+                }
             }
             
             delegate?.didFindNearby(muses: nearbyMuses)
-            if (debug){
-                print("MuseBluetooth: nearby Muses", nearbyMuses)
-            }
             
             //if so, print results and init instructions
 //            if (debug){
@@ -182,12 +180,12 @@ public class MuseBluetooth:XvBluetoothDelegate {
     }
     
     public func discovered(characteristic: CBCharacteristic) {
-        print("XvMuse: Discovered char:", characteristic.uuid.uuidString, characteristic.properties.rawValue)
+        //print("XvMuse: Discovered char:", characteristic.uuid.uuidString, characteristic.properties.rawValue) //muted 1 Jan 2027
         //check for specific sensors
         if characteristic.uuid == XvMuseConstants.CHAR_PPG1 ||
             characteristic.uuid == XvMuseConstants.CHAR_PPG2 ||
             characteristic.uuid == XvMuseConstants.CHAR_PPG3 {
-            print("MuseBluetooth: Found PPG characteristic")
+            //print("MuseBluetooth: Found PPG characteristic") //muted 1 Jan 2027
             delegate?.discoveredPPG()
         }
         if (characteristic.uuid == XvMuseConstants.CHAR_ATHENA_MAIN){
@@ -205,6 +203,14 @@ public class MuseBluetooth:XvBluetoothDelegate {
     private let RECONNECTION_SIGNAL_INTERVAL:Int = 500
     private var lastStatusPollTime:Date = Date()
     private let STATUS_POLL_INTERVAL:TimeInterval = 12.0
+
+    /* THE MUSE 2 AND MUSE S BATTERY, ASKED FOR NOW AND THEN (1 Jan 2027, Jason). On Muse S
+     firmware 2.2.5 the battery packet no longer carries a percent, so the status reply's
+     "bp" is the only true figure, and it was read once, at connection. It is now asked
+     for every 2 minutes, in place of one keep-alive. The long reply can disturb the EEG
+     for a moment on these older radios (see below), which is why it is this rare. */
+    private let LEGACY_STATUS_INTERVAL:TimeInterval = 120.0 //2 minutes (was 5), Jason 1 Jan 2027
+    private var lastLegacyStatusTime:Date = Date()
 
     //set when XvMuse routes an Athena through athenaInitializeAndStart; decides which
     //keep-alive command the poll above sends
@@ -244,6 +250,9 @@ public class MuseBluetooth:XvBluetoothDelegate {
             lastStatusPollTime = now
             if isAthena {
                 controlStatus()
+            } else if now.timeIntervalSince(lastLegacyStatusTime) >= LEGACY_STATUS_INTERVAL {
+                lastLegacyStatusTime = now
+                controlStatus() //the battery figure, every 2 minutes (1 Jan 2027)
             } else {
                 keepAlive()
             }
@@ -298,6 +307,7 @@ public class MuseBluetooth:XvBluetoothDelegate {
         
         //reset connection time
         connectionStartTime = Date()
+        lastLegacyStatusTime = Date() //the status was just read at connection (1 Jan 2027)
         
         let data:Data = Data(_:XvMuseConstants.CMND_RESUME)
         sendControlCommand(data: data)
